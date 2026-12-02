@@ -372,3 +372,26 @@ diff /tmp/before.csv output/daily_summary.csv && echo "IDENTICAL"
 | 每次從原始 CSV 重算 | 資料量小，邏輯簡單且天然冪等 | 資料量大時，先將原始資料載入 staging table，再增量處理 |
 | 告警寫入 log 與檔案 | 不依賴外部服務，clone 下來就能執行 | Email、Slack、Teams、PagerDuty |
 | LocalExecutor | 單機即可 | 多台機器時改用 CeleryExecutor 或 KubernetesExecutor |
+
+## 12. 資料處理流程
+
+```
+validate_file()        檢查「本次檔案」整體能不能用
+   │                    ├─ 檔案小於 50 bytes
+   │                    ├─ 缺少必要欄位
+   │                    └─ header 以外沒有資料
+   │                    任一項不合格 → 整次執行失敗、發告警，不會進到 build_summary
+   ↓ 通過
+build_summary()
+   ├─ read_rows()      讀取本次檔案與回溯範圍內的舊檔案，每一列變成 dict，附上來源資訊，回傳 list
+   │                    （不排除任何一列；舊檔案不存在或缺少必要欄位時，整個檔案跳過並記錄 warning）
+   ├─ 合併多個檔案的 list
+   ├─ 去重複           同一個 transaction_id 只留最新版本
+   ├─ clean(row)       逐列檢查 transaction_id、交易時間、金額
+   │    ├─ 合格   → 回傳 (清理後的資料, None)   → 是 SUCCESS 才計入 totals
+   │    └─ 不合格 → 回傳 (None, "排除原因")    → 加進 rejected list
+   └─ 最後寫檔
+        ├─ totals   → daily_summary.csv
+        └─ rejected → rejected_YYYYMMDD.csv
+```
+
